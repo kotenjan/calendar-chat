@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#101216">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Kalendář">
+<title>Kalendář</title>
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/apple-touch-icon.png">
+<style>
+/* Stejné barvy má skript widgetu ve Scriptable, který čte /events.json */
+:root { --bg:#101216; --fg:#f2f3f5; --dim:#989da8; --line:#262a32; --field:#1b1f26; --red:#ff7a70; --yellow:#ffd54f; }
+* { box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent; }
+[hidden] { display:none !important; }
+body { height:100dvh; display:flex; flex-direction:column; padding-top:env(safe-area-inset-top); background:var(--bg); color:var(--fg); font:16px/1.4 system-ui,sans-serif; }
+button, textarea { font:inherit; color:inherit; }
+button { border:0; background:none; cursor:pointer; text-align:inherit; }
+:focus-visible { outline:2px solid #5aa9ff; outline-offset:2px; }
+.cap::first-letter { text-transform:uppercase; }
+
+#pages { flex:none; display:flex; overflow-x:auto; overscroll-behavior:contain; scroll-snap-type:x mandatory; scrollbar-width:none; border-bottom:1px solid var(--line); }
+.pg { flex:none; width:100%; scroll-snap-align:start; padding:14px 12px 10px; }
+.pg header { display:flex; align-items:center; justify-content:space-between; min-height:40px; padding:0 8px 4px; }
+h2 { font-size:24px; line-height:1.2; }
+.pg header button { padding:8px 16px; border-radius:18px; background:var(--field); font-size:14px; font-weight:600; }
+.g { display:grid; grid-template-columns:repeat(7,1fr); text-align:center; }
+.g span { padding-bottom:4px; color:var(--dim); font-size:12px; }
+.g button { height:44px; padding-top:5px; border-radius:12px; text-align:center; font-size:17px; line-height:1.3; }
+.g .allday { color:var(--yellow); font-weight:700; }
+.g .clash { color:var(--red); font-weight:700; }
+.g .now { font-weight:800; text-decoration:underline 2px; text-underline-offset:3px; }
+.g .on { background:var(--fg); color:var(--bg); }
+.dots { display:flex; justify-content:center; gap:2px; height:5px; margin-top:3px; }
+.dots i { width:5px; height:5px; border-radius:50%; background:var(--c); }
+.g .on .dots i { background:var(--bg); }
+body.typing #pages { flex-shrink:1; min-height:0; overflow-y:auto; } /* s klávesnicí ustoupí měsíc, ne pole */
+
+#day { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:14px 20px; }
+h3 { margin-bottom:6px; font-size:18px; }
+.ev { display:grid; grid-template-columns:4px 1fr auto; gap:12px; padding:12px 0; border-bottom:1px solid var(--line); position:relative; }
+.ev a { color:inherit; text-decoration:none; }
+.ev .main::after { content:""; position:absolute; inset:0; } /* celý řádek otevře Google Kalendář, odkazy pod názvem leží nad ním */
+.ev .out { position:relative; z-index:1; display:block; width:fit-content; padding:5px 0; color:#8ec5ff; font-size:14px; font-weight:400; }
+.ev .clash { color:var(--red); font-weight:600; }
+.ev i { border-radius:2px; background:var(--c); }
+.ev b { overflow-wrap:anywhere; }
+.ev small { display:block; color:var(--dim); font-size:14px; font-weight:400; }
+.ev span, .none { color:var(--dim); }
+.soon { width:100%; margin-top:12px; padding:12px 14px; border-radius:12px; background:var(--field); }
+.soon small { display:block; color:var(--dim); font-size:13px; }
+
+#talks .ev { padding:12px 14px; border:0; border-radius:14px; background:var(--field); }
+
+form { flex:none; display:flex; align-items:flex-end; gap:8px; padding:10px 12px calc(12px + env(safe-area-inset-bottom)); }
+textarea { flex:1; min-width:0; max-height:140px; padding:12px 18px; resize:none; border:1px solid var(--line); border-radius:24px; background:var(--field); field-sizing:content; }
+textarea::placeholder { color:var(--dim); opacity:1; }
+#send { flex:none; width:48px; height:48px; border-radius:50%; background:var(--fg); color:var(--bg); font-size:22px; text-align:center; }
+#send:disabled { opacity:.35; cursor:default; }
+
+@media (min-width:900px) {
+  body { display:grid; grid-template:minmax(0,1fr) auto / minmax(0,1fr) 440px; }
+  #pages { grid-row:1/3; border-bottom:0; border-right:1px solid var(--line); }
+  .pg { padding:28px 32px; }
+  .g button { height:84px; padding-top:18px; }
+}
+</style>
+</head>
+<body>
+<div id="pages"></div>
+<div id="day" aria-live="polite"></div>
+<form id="new">
+  <textarea id="text" rows="1" maxlength="4000" placeholder="Nová událost" aria-label="Zpráva" enterkeyhint="send"></textarea>
+  <button id="send" aria-label="Odeslat">↑</button>
+</form>
+<script src="/chat.js"></script>
+<script>
+const $ = s => document.querySelector(s), pages = $('#pages'), dayPane = $('#day');
+const MONTHS = 4; // app.py načítá tento měsíc a tři další
+let events = [], trouble = '', byDay = new Map();
+let today = midnight(new Date()), chosen = today, loaded;
+
+function midnight(date, days = 0) { return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days); }
+const moment = t => new Date(t.dateTime ?? t.date + 'T00:00');
+const cz = (date, options) => date.toLocaleDateString('cs-CZ', options);
+const clock = date => date.toLocaleTimeString('cs-CZ', {hour: 'numeric', minute: '2-digit'});
+const long = date => cz(date, {weekday: 'long', day: 'numeric', month: 'long'});
+const time = e => e.holiday ? 'svátek' : e.start.date ? 'celý den' : clock(moment(e.start)) + '–' + clock(moment(e.end));
+const on = day => byDay.get(+day) ?? [];
+
+// h('div.ev', děti…): prvek s třídami; řetězce se vkládají jako text
+function h(spec, ...kids) {
+  const [tag, ...cls] = spec.split('.'), el = document.createElement(tag);
+  el.className = cls.join(' ');
+  el.append(...kids.flat().filter(k => k != null));
+  if (tag === 'button') el.type = 'button';
+  return el;
+}
+function dot(e) {
+  const i = h('i');
+  i.style.setProperty('--c', e.color);
+  return i;
+}
+
+function to(url, spec, ...kids) {
+  const a = h(spec, ...kids);
+  a.href = url; a.target = '_blank'; a.rel = 'noopener';
+  return a;
+}
+const isLink = s => /^https?:\/\/\S+$/.test(s ?? '');
+const place = s => isLink(s) ? to(s, 'a.out', '🔗 ' + new URL(s).hostname.replace(/^www\./, ''))
+  : to('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(s), 'a.out', '📍 ' + s);
+
+function item(e, date) {
+  const title = e.title || '(bez názvu)';
+  return h('div.ev', dot(e), h('b', e.link ? to(e.link, 'a.main', title) : title, date ? h('small', date) : null, e.location ? place(e.location) : null,
+    isLink(e.web) && e.web !== e.location ? to(e.web, 'a.out', '🔗 ' + new URL(e.web).hostname.replace(/^www\./, '')) : null,
+    e.merged ? h('small', 'Spojeno s: ' + e.merged.join(', ')) : null, e.clash ? h('small.clash', '⚠ Koliduje s: ' + e.clash.join(', ')) : null), h('span', time(e)));
+}
+
+function index() {
+  byDay = new Map();
+  for (const e of [...events].sort((a, b) => !!b.holiday - !!a.holiday || !!b.start.date - !!a.start.date || moment(a.start) - moment(b.start))) {
+    let day = midnight(moment(e.start));
+    do {
+      byDay.set(+day, [...on(day), e]);
+      day = midnight(day, 1);
+    } while (e.start.date && day < moment(e.end)); // noční událost patří ke dni, kdy začala
+  }
+}
+
+function drawMonths() {
+  const left = pages.scrollLeft;
+  pages.replaceChildren(...Array.from({length: MONTHS}, (_, m) => {
+    const first = new Date(today.getFullYear(), today.getMonth() + m, 1);
+    const grid = h('div.g', ['po', 'út', 'st', 'čt', 'pá', 'so', 'ne'].map(n => h('span', n)));
+    for (let day = first; day.getMonth() === first.getMonth(); day = midnight(day, 1)) {
+      const date = day, list = on(day);
+      const cell = h('button', String(day.getDate()), h('div.dots', list.slice(0, 3).map(dot)));
+      cell.dataset.day = +day;
+      cell.setAttribute('aria-label', long(day) + ', událostí: ' + list.length);
+      cell.classList.toggle('allday', list.some(e => e.holiday || e.start.date));
+      cell.classList.toggle('clash', list.some(e => e.clash));
+      cell.classList.toggle('now', +day === +today);
+      if (day.getDate() === 1) cell.style.gridColumnStart = (day.getDay() + 6) % 7 + 1;
+      cell.onclick = () => pick(date);
+      grid.append(cell);
+    }
+    const back = m ? h('button', 'Dnes') : null;
+    if (back) back.onclick = () => pick(today);
+    return h('div.pg', h('header', h('h2.cap', cz(first, {month: 'long', year: 'numeric'})), back), grid);
+  }));
+  pages.scrollLeft = left;
+}
+
+function drawDay() {
+  for (const cell of pages.querySelectorAll('[data-day]')) {
+    cell.classList.toggle('on', +cell.dataset.day === +chosen);
+    cell.setAttribute('aria-pressed', +cell.dataset.day === +chosen);
+  }
+  const list = on(chosen);
+  dayPane.replaceChildren(h('h3.cap', long(chosen)), ...list.map(e => item(e)));
+  if (trouble) dayPane.append(h('p.none', trouble));
+  if (list.length || trouble) return;
+  dayPane.append(h('p.none', 'Nic v plánu'));
+  const next = events.filter(e => moment(e.start) > chosen).sort((a, b) => moment(a.start) - moment(b.start))[0];
+  if (!next) return;
+  const jump = h('button.soon', h('small', 'Nejbližší další'), h('b', next.title || '(bez názvu)'), h('small.cap', long(moment(next.start))));
+  jump.onclick = () => pick(midnight(moment(next.start)));
+  dayPane.append(jump);
+}
+
+function pick(day) {
+  chosen = day;
+  drawDay();
+  const page = pages.querySelector('[data-day="' + +day + '"]')?.closest('.pg');
+  if (page) pages.scrollTo({left: page.offsetLeft - pages.offsetLeft, behavior: 'smooth'});
+}
+
+async function load() {
+  const before = today;
+  today = midnight(new Date());
+  if (+chosen === +before) chosen = today;
+  try {
+    const r = await fetch('/events.json');
+    if (!r.ok) throw new Error(r.status);
+    const text = await r.text();
+    if (text === loaded && !trouble && +today === +before) return; // beze změny nepřekreslovat pod prstem
+    events = JSON.parse(text);
+    loaded = text;
+    trouble = '';
+  } catch {
+    trouble = 'Kalendář se nepodařilo načíst, za chvíli to zkusím znovu.';
+    setTimeout(load, 15_000);
+  }
+  index();
+  drawMonths();
+  drawDay();
+  chat.draw(); // karty v chatu dostanou místo a odkaz, až se najdou
+}
+
+const chat = makeChat({
+  examples: ['zítra v 18 večeře s přáteli', 'v pátek celý den dovolená', 'co mám o víkendu?'],
+  body: () => ({day: chosen.toLocaleDateString('sv')}),
+  async done(out) {
+    if (out.events.length || out.deleted.length) await load();
+    if (!out.events.length) return;
+    pick(midnight(moment(out.events[0].start)));
+    [30, 45, 60, 75, 90, 120].forEach(s => setTimeout(load, s * 1000)); // místo a odkaz se hledají na pozadí
+  },
+  refresh: load,
+  cards: m => (m.events ?? []).map(e => { const now = events.find(x => x.id === e.id) ?? e; return item(now, long(moment(now.start))); }), // z kalendáře, protože ten už ví o kolizích
+});
+
+index();
+drawMonths();
+drawDay();
+load();
+setInterval(load, 60_000);
+document.onvisibilitychange = () => { if (!document.hidden) load(); };
+</script>
+</body>
+</html>

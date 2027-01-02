@@ -102,12 +102,16 @@ def read(box, uid):
     ok, data = box.uid("FETCH", str(uid), "(BODY.PEEK[])")
     if ok != "OK" or not data or not isinstance(data[0], tuple):
         raise OSError("an e-mail cannot be read")
-    message = email.message_from_bytes(data[0][1], policy=email.policy.default)
-    text = inbox.body(message)[:8000]
-    for part in message.walk():
-        if part.get_content_type() == "text/calendar":
-            text += "\n" + str(part.get_content())[:4000]
-    return {"from": parseaddr(str(message["From"]))[1], "subject": str(message["Subject"] or ""), "sent": inbox.sent(message), "text": text}
+    try:
+        message = email.message_from_bytes(data[0][1], policy=email.policy.default)
+        text = inbox.body(message)[:8000]
+        for part in message.walk():
+            if part.get_content_type() == "text/calendar":
+                text += "\n" + str(part.get_content())[:4000]
+        return {"from": parseaddr(str(message["From"]))[1], "subject": str(message["Subject"] or ""), "sent": inbox.sent(message), "text": text}
+    except Exception as e:  # an unknown charset or a broken header: trying again would never help and would hold up all later e-mails
+        print("an e-mail is read raw:", type(e).__name__, e, flush=True)
+        return {"from": "", "subject": "", "sent": "", "text": data[0][1].decode("utf-8", "replace")[:8000]}
 
 
 if __name__ == "__main__":

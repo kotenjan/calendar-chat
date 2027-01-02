@@ -36,4 +36,10 @@ assert memory == {"same": {}, "category": {}}, "old verdicts are forgotten"
 three = [mine, mail, ev("e", "Casablanca", "19:30", "21:00", mail=True)]
 update(memory, three, lambda q, s: {"same": [p["id"] for p in q["pairs"]], "events": []}, {})
 assert [(e["id"], len(e["merged"])) for e in tidy(three, memory, COLORS)] == [("a", 2)]
+unnamed = tidy([ev("f", "", "20:00", "21:00"), work], {}, COLORS)
+assert [e["clash"] for e in unnamed] == [["Porada"], ["(bez názvu)"]], "an event without a title can be told in a collision too"
+asked, memory = [], {}
+for _ in range(2):
+    update(memory, [work], lambda q, s: asked.append(q) or {"same": [], "events": []}, {})
+assert len(asked) == 1, "an event the answer forgot is not asked about every minute"
 print("ok")

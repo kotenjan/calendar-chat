@@ -90,10 +90,31 @@ def refused(server, tool, args):
     return google(server, tool, args)
 
 
+app.answers.clear()
 with mock.patch.object(app.gmcp, "connected", lambda: True), mock.patch.object(app.gmcp, "call", refused):
     assert len(app.read_calendar(extra=True)) == 2, "a missing extra calendar must not take the others with it"
+# Google allows about 5000 calls a day, so a whole day of reading every minute has to stay far below that.
+app.answers.clear()
+asked, clock = [], [1_900_000_000.0]
+with mock.patch.object(app.gmcp, "connected", lambda: True), mock.patch.object(app.gmcp, "call", lambda s, t, args: asked.append(args.get("calendarId")) or google(s, t, args)), \
+        mock.patch.object(app.time, "time", lambda: clock[0]):
+    for _ in range(24 * 60):
+        assert len(app.read_calendar(extra=True)) == 3, "what is remembered is still shown"
+        clock[0] += 60
+assert asked.count(None) == 1440 and len(asked) < 1700, len(asked)
 through_claude = listed(match, calendarId=app.EXTRA)
 assert through_claude["events"][0]["extra"] and not through_claude.get("answered"), "it alone must not wipe the agenda"
+
+# An occurrence renamed by itself leaves the series, so that its place is not written to the others and the two titles are not looked up in turns.
+days = [{"id": f"s_{i}", "series": "s", "title": title} for i, title in enumerate(("Kurz", "Kurz v nové učebně", "kurz"))]
+assert [e["series"] for e in app.apart(days)] == ["s", "s_1", "s"]
+# Without the login only four months are read: the later ones stay as they were last read, and nothing is there twice.
+event, shown = lambda i, days: {"id": i, "start": {"date": f"{app.datetime.now() + app.timedelta(days):%Y-%m-%d}"}}, []
+app.agenda["raw"] = [event("deleted since", 20), event("far", 300), event("moved", 300)]
+with mock.patch.object(app.gmcp, "connected", lambda: False), mock.patch.object(app, "read_calendar", lambda **k: [event("near", 10), event("moved", 30)]), \
+        mock.patch.object(app, "show", lambda raw: shown.append([e["id"] for e in raw])), mock.patch.object(app, "update", lambda *a: None):
+    app.refresh_agenda()
+assert shown == [["near", "moved", "far"]], shown
 
 # A run that started without the calendar is repeated, one that had it never is.
 runs, app.time.sleep = [], lambda s: None

@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import tempfile
 from datetime import datetime
@@ -63,4 +65,7 @@ assert first[:2] == (7, 12) and first[2]["subject"] == "Vstupenka 12" and first[
 assert len(list(mails.new(box))) == 2, "not done yet, so it comes again"
 mails.done(7, 12)
 assert [u for _, u, _ in mails.new(box)] == [14]
+box.uid = lambda command, *args: Box.uid(box, command, *args) if command == "SEARCH" else ("OK", [(b"", b"Content-Type: text/plain; charset=x-unknown\r\n\r\nKDY: 22-12-2026"), b")"])
+with contextlib.redirect_stdout(io.StringIO()):
+    assert "22-12-2026" in next(iter(mails.new(box)))[2]["text"], "an e-mail that cannot be parsed must not hold up the later ones"
 print("mails ok")

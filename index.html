@@ -16,14 +16,14 @@
 :root { --bg:#101216; --fg:#f2f3f5; --dim:#989da8; --line:#262a32; --field:#1b1f26; --red:#ff7a70; --yellow:#ffd54f; }
 * { box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent; }
 [hidden] { display:none !important; }
-body { height:100dvh; display:flex; flex-direction:column; padding-top:env(safe-area-inset-top); background:var(--bg); color:var(--fg); font:16px/1.4 system-ui,sans-serif; }
+body { height:100dvh; display:flex; flex-direction:column; padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); background:var(--bg); color:var(--fg); font:16px/1.4 system-ui,sans-serif; }
 button, textarea { font:inherit; color:inherit; }
 button { border:0; background:none; cursor:pointer; text-align:inherit; }
 :focus-visible { outline:2px solid #5aa9ff; outline-offset:2px; }
 .cap::first-letter { text-transform:uppercase; }
 
-#pages { flex:none; display:flex; overflow-x:auto; overscroll-behavior:contain; scroll-snap-type:x mandatory; scrollbar-width:none; border-bottom:1px solid var(--line); }
-.pg { flex:none; width:100%; scroll-snap-align:start; padding:14px 12px 10px; }
+#pages { flex:none; display:flex; overflow:auto hidden; transition:height .15s; overscroll-behavior:contain; scroll-snap-type:x mandatory; scrollbar-width:none; border-bottom:1px solid var(--line); }
+.pg { flex:none; align-self:flex-start; width:100%; scroll-snap-align:start; padding:14px 12px 10px; }
 .pg header { display:flex; align-items:center; justify-content:space-between; min-height:40px; padding:0 8px 4px; }
 h2 { font-size:24px; line-height:1.2; }
 .pg header button { padding:8px 16px; border-radius:18px; background:var(--field); font-size:14px; font-weight:600; }
@@ -34,9 +34,9 @@ h2 { font-size:24px; line-height:1.2; }
 .g .clash { color:var(--red); font-weight:700; }
 .g .now { font-weight:800; text-decoration:underline 2px; text-underline-offset:3px; }
 .g .on { background:var(--fg); color:var(--bg); }
-.dots { display:flex; justify-content:center; gap:2px; height:5px; margin-top:3px; }
-.dots i { width:5px; height:5px; border-radius:50%; background:var(--c); }
-.g .on .dots i { background:var(--bg); }
+.marks { display:flex; justify-content:center; gap:2px; height:5px; margin-top:3px; }
+.marks i { width:5px; height:5px; border-radius:50%; background:var(--c); }
+.g .on .marks i { background:var(--bg); }
 body.typing #pages { flex-shrink:1; min-height:0; overflow-y:auto; } /* s klávesnicí ustoupí měsíc, ne pole */
 
 #day { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:14px 20px; }
@@ -50,6 +50,8 @@ h3 { margin-bottom:6px; font-size:18px; }
 .ev b { overflow-wrap:anywhere; }
 .ev small { display:block; color:var(--dim); font-size:14px; font-weight:400; }
 .ev span, .none { color:var(--dim); }
+.ev span { max-width:7.5em; text-align:right; }
+.ev + .none { padding-top:12px; }
 .soon { width:100%; margin-top:12px; padding:12px 14px; border-radius:12px; background:var(--field); }
 .soon small { display:block; color:var(--dim); font-size:13px; }
 
@@ -61,9 +63,11 @@ textarea::placeholder { color:var(--dim); opacity:1; }
 #send { flex:none; width:48px; height:48px; border-radius:50%; background:var(--fg); color:var(--bg); font-size:22px; text-align:center; }
 #send:disabled { opacity:.35; cursor:default; }
 
-@media (min-width:900px) {
-  body { display:grid; grid-template:minmax(0,1fr) auto / minmax(0,1fr) 440px; }
+@media (min-width:900px), (min-width:600px) and (max-height:500px) { /* i telefon na šířku */
+  body { display:grid; grid-template:minmax(0,1fr) auto / minmax(0,1fr) min(50%,440px); }
   #pages { grid-row:1/3; border-bottom:0; border-right:1px solid var(--line); }
+}
+@media (min-width:900px) and (min-height:641px) {
   .pg { padding:28px 32px; }
   .g button { height:84px; padding-top:18px; }
 }
@@ -79,16 +83,18 @@ textarea::placeholder { color:var(--dim); opacity:1; }
 <script src="/chat.js"></script>
 <script>
 const $ = s => document.querySelector(s), pages = $('#pages'), dayPane = $('#day');
-const MONTHS = 4; // app.py načítá tento měsíc a tři další
+const MONTHS = 13; // app.py načítá tento měsíc a dvanáct dalších
 let events = [], trouble = '', byDay = new Map();
-let today = midnight(new Date()), chosen = today, loaded;
+let today = midnight(new Date()), chosen = today, loaded, again;
 
 function midnight(date, days = 0) { return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days); }
 const moment = t => new Date(t.dateTime ?? t.date + 'T00:00');
 const cz = (date, options) => date.toLocaleDateString('cs-CZ', options);
 const clock = date => date.toLocaleTimeString('cs-CZ', {hour: 'numeric', minute: '2-digit'});
 const long = date => cz(date, {weekday: 'long', day: 'numeric', month: 'long'});
-const time = e => e.holiday ? 'svátek' : e.start.date ? 'celý den' : clock(moment(e.start)) + '–' + clock(moment(e.end));
+const days = e => e.start.date || moment(e.end) > +midnight(moment(e.start), 1) + 6 * 36e5; // noční událost, která skončí do šesti ráno, patří jen ke dni, kdy začala
+const short = date => (cz(date, {day: 'numeric', month: 'numeric'}) + ' ' + clock(date)).replaceAll(' ', '\u00a0'); // řádek se smí zalomit jen mezi daty
+const time = e => e.holiday ? 'svátek' : e.start.date ? 'celý den' : days(e) ? short(moment(e.start)) + ' – ' + short(moment(e.end)) : clock(moment(e.start)) + '–' + clock(moment(e.end));
 const on = day => byDay.get(+day) ?? [];
 
 // h('div.ev', děti…): prvek s třídami; řetězce se vkládají jako text
@@ -110,7 +116,7 @@ function to(url, spec, ...kids) {
   a.href = url; a.target = '_blank'; a.rel = 'noopener';
   return a;
 }
-const isLink = s => /^https?:\/\/\S+$/.test(s ?? '');
+const isLink = s => /^https?:\/\/\S+$/.test(s ?? '') && URL.canParse(s);
 const place = s => isLink(s) ? to(s, 'a.out', '🔗 ' + new URL(s).hostname.replace(/^www\./, ''))
   : to('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(s), 'a.out', '📍 ' + s);
 
@@ -128,7 +134,7 @@ function index() {
     do {
       byDay.set(+day, [...on(day), e]);
       day = midnight(day, 1);
-    } while (e.start.date && day < moment(e.end)); // noční událost patří ke dni, kdy začala
+    } while (days(e) && day < moment(e.end));
   }
 }
 
@@ -139,11 +145,11 @@ function drawMonths() {
     const grid = h('div.g', ['po', 'út', 'st', 'čt', 'pá', 'so', 'ne'].map(n => h('span', n)));
     for (let day = first; day.getMonth() === first.getMonth(); day = midnight(day, 1)) {
       const date = day, list = on(day);
-      const cell = h('button', String(day.getDate()), h('div.dots', list.slice(0, 3).map(dot)));
+      const cell = h('button', String(day.getDate()), h('div.marks', list.slice(0, 3).map(dot)));
       cell.dataset.day = +day;
       cell.setAttribute('aria-label', long(day) + ', událostí: ' + list.length);
       cell.classList.toggle('allday', list.some(e => e.holiday || e.start.date));
-      cell.classList.toggle('clash', list.some(e => e.clash));
+      cell.classList.toggle('clash', list.some(e => e.clash && (!days(e) || e.clash.some(name => list.some(o => o !== e && (o.title || '(bez názvu)') === name))))); // výlet nekoliduje každý den
       cell.classList.toggle('now', +day === +today);
       if (day.getDate() === 1) cell.style.gridColumnStart = (day.getDay() + 6) % 7 + 1;
       cell.onclick = () => pick(date);
@@ -154,6 +160,12 @@ function drawMonths() {
     return h('div.pg', h('header', h('h2.cap', cz(first, {month: 'long', year: 'numeric'})), back), grid);
   }));
   pages.scrollLeft = left;
+  fitMonth();
+}
+// Šest týdnů má jen některý měsíc, ostatní by pod sebou měly prázdný řádek.
+function fitMonth() {
+  const page = pages.children[Math.round(pages.scrollLeft / pages.clientWidth)];
+  pages.style.height = getComputedStyle(document.body).display !== 'grid' && page ? page.offsetHeight + 1 + 'px' : ''; // 1: čára pod měsícem
 }
 
 function drawDay() {
@@ -163,8 +175,9 @@ function drawDay() {
   }
   const list = on(chosen);
   dayPane.replaceChildren(h('h3.cap', long(chosen)), ...list.map(e => item(e)));
-  if (trouble) dayPane.append(h('p.none', trouble));
-  if (list.length || trouble) return;
+  const note = trouble || (loaded ? '' : 'Načítám…');
+  if (note) dayPane.append(h('p.none', note));
+  if (list.length || note) return;
   dayPane.append(h('p.none', 'Nic v plánu'));
   const next = events.filter(e => moment(e.start) > chosen).sort((a, b) => moment(a.start) - moment(b.start))[0];
   if (!next) return;
@@ -181,11 +194,16 @@ function pick(day) {
 }
 
 async function load() {
-  const before = today;
+  clearTimeout(again);
+  const before = today, was = trouble;
   today = midnight(new Date());
-  if (+chosen === +before) chosen = today;
+  if (+chosen === +before || +today !== +before && chosen < today) chosen = today;
   try {
     const r = await fetch('/events.json');
+    if (r.status === 503) { // Google neodpovídá, ale appka si pamatuje poslední stav
+      const old = await r.json();
+      if (old.events) { events = old.events; trouble = 'Google Kalendář teď neodpovídá. Tohle je stav z ' + short(new Date(old.at * 1000)) + '.'; }
+    }
     if (!r.ok) throw new Error(r.status);
     const text = await r.text();
     if (text === loaded && !trouble && +today === +before) return; // beze změny nepřekreslovat pod prstem
@@ -193,12 +211,14 @@ async function load() {
     loaded = text;
     trouble = '';
   } catch {
-    trouble = 'Kalendář se nepodařilo načíst, za chvíli to zkusím znovu.';
-    setTimeout(load, 15_000);
+    if (trouble === was) trouble ||= 'Kalendář se nepodařilo načíst, za chvíli to zkusím znovu.';
+    again = setTimeout(load, 15_000);
+    if (trouble === was && +today === +before) return;
   }
   index();
   drawMonths();
   drawDay();
+  if (today.getMonth() !== before.getMonth()) pick(chosen); // měsíce na stránce se posunuly
   chat.draw(); // karty v chatu dostanou místo a odkaz, až se najdou
 }
 
@@ -208,7 +228,8 @@ const chat = makeChat({
   async done(out) {
     if (out.events.length || out.deleted.length) await load();
     if (!out.events.length) return;
-    pick(midnight(moment(out.events[0].start)));
+    const day = midnight(moment(out.events[0].start));
+    if (pages.querySelector('[data-day="' + +day + '"]')) pick(day); // o jiných měsících stránka nic neví a tvrdila by „Nic v plánu“
     [30, 45, 60, 75, 90, 120].forEach(s => setTimeout(load, s * 1000)); // místo a odkaz se hledají na pozadí
   },
   refresh: load,
@@ -220,6 +241,7 @@ drawMonths();
 drawDay();
 load();
 setInterval(load, 60_000);
+pages.onscroll = window.onresize = fitMonth;
 document.onvisibilitychange = () => { if (!document.hidden) load(); };
 </script>
 </body>

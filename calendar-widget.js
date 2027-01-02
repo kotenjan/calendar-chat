@@ -2,13 +2,15 @@
 const DESIGN = "tmavy";
 // Parametr widgetu 2 ukáže, co následuje po prvním widgetu (u měsíce další měsíc).
 const BASE = "https://your-app.example"; // stránka /widget sem doplní svoji adresu
+// Hned na začátku, aby šla opravit i verze, která dál spadne.
+if (!args.widgetAction) await update("// Kalendář pro Scriptable", "/calendar-widget.js");
 const OPEN = BASE; // co otevře klepnutí
 const SMALL = config.widgetFamily === "small";
 const PAGE = Number(args.widgetParameter) || 1;
 const DAYS = SMALL ? 2 : 4; // sloupců vedle sebe
 const WIDTH = SMALL ? 67 : 75; // šířka sloupce v bodech
-const MAX = 4; // víc událostí se do sloupce nevejde
 const DARK = DESIGN === "tmavy"; // barvy jako v index.html
+const MAX = DARK ? 4 : 3; // víc událostí se do sloupce nevejde
 const TEXT = DARK ? new Color("#f2f3f5") : Color.dynamic(new Color("#17181c"), new Color("#f1f2f4"));
 const DIM = DARK ? new Color("#989da8") : Color.dynamic(new Color("#62656e"), new Color("#9da1ab"));
 const RED = DARK ? new Color("#ff7a70") : Color.dynamic(new Color("#c62828"), new Color("#ef5350"));
@@ -16,9 +18,26 @@ const YELLOW = DARK ? new Color("#ffd54f") : Color.dynamic(new Color("#a87800"),
 const WHITE = new Color("#ffffff");
 const BACK = DARK ? new Color("#101216") : Color.dynamic(new Color("#ffffff"), new Color("#1b1d22"));
 
+// Novou verzi si skript stáhne sám a použije ji při příštím obnovení. Ikona, DESIGN, BASE a OPEN zůstanou, jak je máš.
+async function update(name, path) {
+  try {
+    const request = new Request(BASE + path);
+    request.timeoutInterval = 5;
+    const code = await request.loadString();
+    if (!code.startsWith(name) || !code.endsWith("Script.complete();\n")) return; // chyba serveru, nebo jen kus skriptu
+    const local = FileManager.local(), fm = local.isFileStoredIniCloud(module.filename) ? FileManager.iCloud() : local;
+    const old = fm.readString(module.filename);
+    const head = old.slice(0, Math.max(0, old.indexOf(name))); // sem si Scriptable ukládá ikonu
+    const fresh = head + code.replace(/^const (DESIGN|BASE|OPEN) = .*$/gm, line => old.match(new RegExp("^" + line.split("=")[0] + "=.*$", "m"))?.[0] ?? line);
+    if (fresh !== old) fm.writeString(module.filename, fresh);
+  } catch {} // bez spojení zůstane dosavadní verze
+}
+
+// Ťuknutí na ↻ spustí skript dvakrát: napřed jako akci, která ho jen spočítá, a hned potom znovu, aby vykreslil nová data.
 async function load() {
   const fm = FileManager.local();
   const cache = fm.joinPath(fm.cacheDirectory(), "kalendar.json");
+  if (args.widgetAction && fm.fileExists(cache)) return {events: JSON.parse(fm.readString(cache))};
   let problem;
   try {
     const request = new Request(BASE + "/events.json");
@@ -37,7 +56,7 @@ async function load() {
 const moment = t => new Date(t.dateTime ?? t.date + "T00:00");
 const midnight = (date, days = 0) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 const czech = (date, options) => date.toLocaleDateString("cs-CZ", options);
-const clock = e => e.from.toLocaleTimeString("cs-CZ", {hour: "numeric", minute: "2-digit"});
+const clock = date => date.toLocaleTimeString("cs-CZ", {hour: "numeric", minute: "2-digit"});
 
 function dayName(day, today) {
   if (+day === +today) return "DNES";
@@ -45,18 +64,22 @@ function dayName(day, today) {
   return czech(day, {weekday: "short", day: "numeric", month: "numeric"}).toUpperCase();
 }
 
-// Dny, kdy se něco děje. Vícedenní celodenní událost patří do každého z nich, který zabírá.
-function busyDays(events, now) {
+// Dny, kdy něco začíná. Vícedenní událost patří do každého z nich, který zabírá, a v měsíci (every) do všech svých dnů.
+// Čas je začátek, poslední den konec. Začátek z dřívějška by pod nápisem DNES lhal.
+function busyDays(events, now, every) {
   const today = midnight(now);
   const coming = events
     .map(e => ({...e, allDay: !!e.start.date, from: moment(e.start), to: moment(e.end)}))
     .filter(e => e.to > now)
-    .map(e => ({...e, day: midnight(e.from < today ? today : e.from)}))
+    .map(e => ({...e, day: midnight(e.from < today ? today : e.from), long: e.allDay || e.to > +midnight(e.from, 1) + 6 * 36e5}))
     .sort((a, b) => !!b.holiday - !!a.holiday || b.allDay - a.allDay || a.from - b.from);
-  return [...new Set(coming.map(e => +e.day))].sort((a, b) => a - b).map(time => {
+  const spread = e => { const all = []; for (let day = e.day; day < e.to; day = midnight(day, 1)) all.push(+day); return all; };
+  return [...new Set(coming.flatMap(e => every && e.long ? spread(e) : [+e.day]))].sort((a, b) => a - b).map(time => {
     const day = new Date(time);
-    const inside = coming.filter(e => (e.allDay ? e.day <= day && e.to > day : +e.day === time));
-    return {day, name: dayName(day, today), events: inside, allDay: inside.some(e => e.allDay), clash: inside.some(e => e.clash)};
+    const inside = coming.filter(e => (e.long ? e.day <= day && e.to > day : +e.day === time))
+      .map(e => ({...e, when: e.allDay ? "" : e.from >= day ? clock(e.from) : e.to <= midnight(day, 1) ? "do " + clock(e.to) : ""}));
+    return {day, name: dayName(day, today), events: inside, allDay: inside.some(e => e.start.date),
+      clash: inside.some(e => e.clash && (!e.long || e.clash.some(name => inside.some(o => o !== e && (o.title || "(bez názvu)") === name))))}; // výlet nekoliduje každý den
   });
 }
 
@@ -113,12 +136,12 @@ function drawBox(column, e, lines) {
   const solid = DESIGN === "syty";
   const color = solid ? ink(e.color) : TEXT;
   box.backgroundColor = new Color(e.color, solid ? 1 : 0.35);
-  if (!e.allDay) addLeft(box, clock(e), Font.mediumSystemFont(9), color);
+  if (e.when) addLeft(box, e.when, Font.mediumSystemFont(9), color);
   addLeft(box, e.title || "(bez názvu)", solid ? Font.semiboldSystemFont(10) : Font.systemFont(10), color, lines);
 }
 
 // Proužek je barevné pozadí, které vlevo vykukuje, takže je vždy vysoký jako text.
-function drawBar(column, e, lines) {
+function drawBar(column, e, lines, size) {
   const bar = column.addStack();
   bar.size = new Size(WIDTH, 0);
   bar.setPadding(0, 3, 0, 0);
@@ -128,9 +151,9 @@ function drawBar(column, e, lines) {
   box.size = new Size(WIDTH - 3, 0);
   box.setPadding(0, 5, 0, 0);
   box.backgroundColor = BACK;
-  addLeft(box, e.title || "(bez názvu)", Font.semiboldSystemFont(11), e.holiday ? YELLOW : TEXT, e.holiday ? 2 : lines);
+  addLeft(box, e.title || "(bez názvu)", Font.semiboldSystemFont(size), e.holiday ? YELLOW : TEXT, e.holiday ? 2 : lines);
   // Znak za výstrahou drží barvu textu, jinak by z ní iOS udělal žluté emoji.
-  if (!e.allDay) addLeft(box, (e.clash ? "⚠\u{FE0E} " : "") + clock(e), e.clash ? Font.boldSystemFont(10) : Font.systemFont(10), e.clash ? RED : DIM);
+  if (e.when) addLeft(box, (e.clash ? "⚠\u{FE0E} " : "") + e.when, e.clash ? Font.boldSystemFont(size - 1) : Font.systemFont(size - 1), e.clash ? RED : DIM);
 }
 
 function drawPlain(column, e, lines) {
@@ -141,10 +164,10 @@ function drawPlain(column, e, lines) {
   top.centerAlignContent();
   addDot(top, e.holiday ? YELLOW : new Color(e.color), 6);
   top.addSpacer(4);
-  if (e.allDay) {
-    addLeft(top, e.title, e.holiday ? Font.boldSystemFont(10) : Font.systemFont(10), e.holiday ? YELLOW : TEXT, 2);
+  if (!e.when) {
+    addLeft(top, e.title || "(bez názvu)", e.holiday ? Font.boldSystemFont(10) : Font.systemFont(10), e.holiday ? YELLOW : TEXT, 2);
   } else {
-    addLeft(top, clock(e), Font.systemFont(9), DIM);
+    addLeft(top, e.when, Font.systemFont(9), DIM);
     addLeft(box, e.title || "(bez názvu)", Font.systemFont(10), TEXT, lines);
   }
 }
@@ -153,12 +176,12 @@ function drawColumns(widget, days, offline) {
   const row = widget.addStack();
   row.topAlignContent();
   row.spacing = 6;
-  days.slice((PAGE - 1) * DAYS, PAGE * DAYS).forEach((busy, i) => {
+  let spacing = DARK ? 5 : 1.7;
+  const columns = days.slice((PAGE - 1) * DAYS, PAGE * DAYS).map((busy, i) => {
     const {day, name, events} = busy;
     const column = row.addStack();
     column.layoutVertically();
     column.size = new Size(WIDTH, 0);
-    column.spacing = DARK ? 5 : 2;
     const color = dayColor(busy, DIM);
     if (DESIGN === "minimal") {
       const head = column.addStack();
@@ -171,11 +194,17 @@ function drawColumns(widget, days, offline) {
     } else {
       addCenter(column, name + (offline && i === 0 ? " · OFFLINE" : ""), Font.boldSystemFont(9), color);
     }
-    const shown = events.length > MAX ? events.slice(0, MAX - 1) : events;
-    for (const e of shown) (DARK ? drawBar : DESIGN === "minimal" ? drawPlain : drawBox)(column, e, events.length > 2 ? 1 : 3);
-    if (events.length > shown.length) addLeft(column, "+" + (events.length - shown.length) + " další", Font.systemFont(9), DIM);
+    const shown = events.length > MAX ? events.slice(0, 3) : events;
+    const more = events.length > shown.length, timed = shown.filter(e => e.when).length;
+    const size = timed > 3 ? 10 : 11; // čtyři události s časem se vejdou jen menším písmem
+    // Pod nadpisem je na události 99 bodů. Vyšší obsah by iOS vystředil a tlačítko ↻ by sjelo dolů, proto se mezery zmenší podle nejplnějšího sloupce.
+    spacing = Math.min(spacing, (99 - 1.23 * (size * shown.length + (size - 1) * timed + 9 * more)) / (shown.length + more));
+    for (const e of shown) (DARK ? drawBar : DESIGN === "minimal" ? drawPlain : drawBox)(column, e, events.length > 2 ? 1 : 3, size);
+    if (more) addLeft(column, "+" + (events.length - 3) + (events.length < 8 ? " další" : " dalších"), Font.systemFont(9), DIM);
+    return column;
   });
-  row.addSpacer();
+  for (const column of columns) column.spacing = spacing;
+  if (columns.length < DAYS) row.addSpacer(); // plná řada by se s ní nevešla na šířku a posunula by tlačítko
 }
 
 // --- Řádky: seznam, mesic ---
@@ -184,7 +213,7 @@ function drawList(parent, days, width, skip = (PAGE - 1) * 7) {
   const rows = days.flatMap(({day, name, events}) => events.map((e, i) => ({e, day, name, first: i === 0})));
   rows.slice(skip, skip + 7).forEach(({e, day, name, first}, i) => {
     const line = parent.addStack();
-    line.size = new Size(width, 19);
+    line.size = new Size(width, 15.8);
     line.centerAlignContent();
     const label = line.addStack();
     label.size = new Size(SMALL ? 33 : 44, 0);
@@ -192,10 +221,10 @@ function drawList(parent, days, width, skip = (PAGE - 1) * 7) {
     addLeft(label, first || i === 0 ? short : "", Font.boldSystemFont(8), DIM);
     addDot(line, e.holiday ? YELLOW : new Color(e.color), 6);
     line.addSpacer(4);
-    if (!e.allDay && !SMALL) {
+    if (e.when && !SMALL) {
       const slot = line.addStack();
-      slot.size = new Size(30, 0);
-      addLeft(slot, clock(e), Font.systemFont(9), DIM);
+      slot.size = new Size(36, 0);
+      addLeft(slot, e.when, Font.systemFont(9), DIM);
     }
     addLeft(line, e.title || "(bez názvu)", e.holiday ? Font.boldSystemFont(11) : Font.systemFont(11), e.holiday ? YELLOW : TEXT);
   });
@@ -217,11 +246,12 @@ function drawAgenda(widget, days, now, offline) {
   drawList(list, days, 244);
 }
 
-function drawMonth(widget, days, now, offline) {
+function drawMonth(widget, days, covered, now, offline) {
   const today = midnight(now);
   const first = new Date(now.getFullYear(), now.getMonth() + PAGE - 1, 1);
-  const monday = midnight(first, -((first.getDay() + 6) % 7));
-  const byDay = new Map(days.map(d => [+d.day, d]));
+  const monday = midnight(first, -((first.getDay() + 6) % 7)), next = new Date(first.getFullYear(), first.getMonth() + 1, 1);
+  const weeks = Math.ceil((next - monday) / 6048e5 - 0.1); // desetina kvůli přechodu na letní čas
+  const byDay = new Map(covered.map(d => [+d.day, d]));
   const row = widget.addStack();
   row.topAlignContent();
   const month = row.addStack();
@@ -252,7 +282,7 @@ function drawMonth(widget, days, now, offline) {
     }
   };
   week(["po", "út", "st", "čt", "pá", "so", "ne"].map(string => ({string, color: DIM})), 13);
-  for (let start = monday; start < new Date(first.getFullYear(), first.getMonth() + 1, 1); start = midnight(start, 7)) {
+  for (let start = monday; start < next; start = midnight(start, 7)) {
     week([0, 1, 2, 3, 4, 5, 6].map(i => {
       const day = midnight(start, i), busy = byDay.get(+day);
       if (day.getMonth() !== first.getMonth()) return {string: " ", color: DIM};
@@ -263,7 +293,7 @@ function drawMonth(widget, days, now, offline) {
         filled: +day === +today,
         dots: (busy?.events ?? []).filter(e => !e.holiday).slice(0, 3).map(e => e.color),
       };
-    }), 18);
+    }), Math.min(18, 87 / weeks));
   }
   if (SMALL) return;
   row.addSpacer(10);
@@ -272,37 +302,55 @@ function drawMonth(widget, days, now, offline) {
   drawList(list, days.filter(d => d.day >= first), 170, 0);
 }
 
+// Kolem šipky po každém ťuknutí jednou oběhne kroužek, ve všech widgetech, protože iOS pak obnoví všechny. Otočit obrázek Scriptable neumí, změnu hodnoty kruhu ale animuje sám iOS.
+function addArrow(button) {
+  const fm = FileManager.local(), file = fm.joinPath(fm.libraryDirectory(), "sipka.txt"); // cache se mezi ťuknutím a vykreslením sdílet nemusí
+  let taps = fm.fileExists(file) ? Number(fm.readString(file)) : 0;
+  if (args.widgetAction) try { fm.writeString(file, String(++taps)); } catch {} // kvůli šipce nesmí spadnout obnovení
+  // Čtyři kruhy přes sebe se po ťuknutích střídají: čeká na začátku, oběhne, zprůhlední a neviditelně se vrátí.
+  // Hodnoty nejsou 0 a 100, aby to pro iOS byl pořád stejný tvar, jinak by ho mohl jen prolnout.
+  let ring = button;
+  if (button.addProgress) for (let i = 0; i < 4; i++) {
+    const phase = (taps + i) % 4;
+    ring = ring.addProgress(phase === 1 || phase === 2 ? 99.9 : 0.1, {progressColor: new Color("#c9cdd4", phase < 2 ? 1 : 0), trackColor: new Color("#262a32", 0), thickness: 1.5});
+    ring.size = new Size(20, 20);
+  }
+  const text = ring.addText("↻");
+  text.font = Font.semiboldSystemFont(11);
+  text.textColor = TEXT;
+}
+
 // Klepnutí spustí skript znovu přímo ve widgetu. Umí to Scriptable 1.8 a novější, ve starším tlačítko není.
 function addRefresh(widget) {
   const row = widget.addStack();
   if (typeof row.setAction !== "function") return;
   row.addSpacer();
   const button = row.addStack();
-  button.size = new Size(48, 24);
-  button.cornerRadius = 12;
-  button.backgroundColor = new Color("#262a32");
+  button.size = new Size(56, 24);
+  button.backgroundColor = new Color("#262a32", 0.01); // neviditelné, drží plochu pro prst: úplně průhledná místa iOS ťuknutí neberou
   button.centerAlignContent();
   button.setAction("Obnovit", {id: "refresh"});
   button.addSpacer();
-  const text = button.addText("↻");
-  text.font = Font.semiboldSystemFont(16);
-  text.textColor = TEXT;
-  button.addSpacer();
+  addArrow(button);
+  button.addSpacer(13);
 }
 
 function draw({events, offline, problem}) {
   const widget = new ListWidget();
   widget.backgroundColor = BACK;
-  widget.setPadding(8, 10, 7, 8);
+  widget.setPadding(8, 10, 7, 0); // až ke kraji sahá plocha tlačítka, aby šlo v rohu dobře trefit
+  const body = widget.addStack(); // ostatní obsah má vpravo odstup
+  body.layoutVertically();
+  body.setPadding(0, 0, 0, 8);
   widget.url = OPEN;
   widget.refreshAfterDate = new Date(Date.now() + 15 * 60 * 1000);
   const now = new Date();
   const days = problem ? [] : busyDays(events, now);
-  if (problem) addLeft(widget, problem, Font.systemFont(11), DIM, 4);
-  else if (DESIGN === "mesic") drawMonth(widget, days, now, offline);
-  else if (DESIGN === "seznam") drawAgenda(widget, days, now, offline);
-  else if (days.length) drawColumns(widget, days, offline);
-  else addLeft(widget, "Nic v plánu", Font.systemFont(11), DIM);
+  if (problem) addLeft(body, problem, Font.systemFont(11), DIM, 4);
+  else if (DESIGN === "mesic") drawMonth(body, days, busyDays(events, now, true), now, offline);
+  else if (DESIGN === "seznam") drawAgenda(body, days, now, offline);
+  else if (days.length > (PAGE - 1) * DAYS) drawColumns(body, days, offline);
+  else addLeft(body, days.length ? "Nic dalšího v plánu" : "Nic v plánu", Font.systemFont(11), DIM);
   widget.addSpacer();
   addRefresh(widget);
   return widget;
